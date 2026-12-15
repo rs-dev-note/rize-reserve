@@ -1,0 +1,56 @@
+name: Auto Submit Rize Reservation
+
+on:
+  repository_dispatch:
+    types: [submit-rize-form]
+  # 手動テスト実行用（GitHub画面の「Run workflow」から単体テスト可能）
+  workflow_dispatch:
+    inputs:
+      test_candidates_json:
+        description: 'テスト用候補JSON（例: [{"date":"2026-12-25","startTime":"18:00","endTime":"19:00"}]）'
+        required: true
+        default: '[{"date":"2026-12-25","startTime":"18:00","endTime":"19:00"}]'
+
+jobs:
+  submit-form:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright Reservation Script
+        env:
+          CANDIDATES_JSON: ${{ github.event_name == 'repository_dispatch' && toJson(github.event.client_payload.candidates) || github.event.inputs.test_candidates_json }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
+          RIZE_FORM_URL: ${{ secrets.RIZE_FORM_URL }}
+          PATIENT_ID: ${{ secrets.PATIENT_ID }}
+          USER_NAME: ${{ secrets.USER_NAME }}
+          USER_KANA: ${{ secrets.USER_KANA }}
+          USER_EMAIL: ${{ secrets.USER_EMAIL }}
+          USER_TEL: ${{ secrets.USER_TEL }}
+          CLINIC_NAME: ${{ secrets.CLINIC_NAME }}
+          TREATMENT_MENU: ${{ secrets.TREATMENT_MENU }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: node reserve.js
+
+      - name: Upload screenshots on failure or dry-run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rize-form-screenshots
+          path: screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 7
