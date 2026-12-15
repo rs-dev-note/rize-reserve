@@ -20,33 +20,66 @@ async function notifyDiscord(message) {
 }
 
 /**
- * 日付フォーマット変換ヘルパー（"2026-12-25" -> 各種表記）
+ * 開始時刻（"HH:mm"）をメンズリゼフォームの選択肢（oclock01〜03）へ自動変換
+ * 選択肢:
+ *  - "10:00～12:00"
+ *  - "12:00～14:00"
+ *  - "15:00～18:00"
+ *  - "18:00～20:00"
+ *  - "希望時間なし"
  */
-function formatDateVariants(dateStr) {
-  const [y, m, d] = dateStr.split('-');
-  return {
-    iso: `${y}-${m}-${d}`,                     // 2026-12-25
-    slash: `${y}/${m}/${d}`,                   // 2026/12/25
-    slashNoZero: `${y}/${Number(m)}/${Number(d)}`, // 2026/12/25
-    jp: `${Number(m)}月${Number(d)}日`          // 12月25日
-  };
+function mapTimeSlot(startTime) {
+  if (!startTime) return '希望時間なし';
+  const [hStr, mStr] = startTime.split(':');
+  const totalMinutes = Number(hStr) * 60 + Number(mStr);
+
+  if (totalMinutes >= 10 * 60 && totalMinutes < 12 * 60) return '10:00～12:00';
+  if (totalMinutes >= 12 * 60 && totalMinutes < 14 * 60) return '12:00～14:00';
+  if (totalMinutes >= 15 * 60 && totalMinutes < 18 * 60) return '15:00～18:00';
+  if (totalMinutes >= 18 * 60 && totalMinutes <= 20 * 60) return '18:00～20:00';
+  return '希望時間なし';
+}
+
+/**
+ * 日付文字列（"YYYY-MM-DD"）をフォームのDatepicker形式（"YYYY/MM/DD"）に変換
+ * ※メンズリゼのjQuery UI Datepicker標準フォーマットは "yy/mm/dd"（例: 2026/12/25）
+ */
+function formatDateForRize(dateStr) {
+  return dateStr.replace(/-/g, '/');
 }
 
 (async () => {
   const candidates = JSON.parse(process.env.CANDIDATES_JSON || '[]');
   const isDryRun = process.env.DRY_RUN === 'true';
-  const formUrl = process.env.RIZE_FORM_URL;
+  const formUrl = process.env.RIZE_FORM_URL || 'https://www.mens-rize.com/members/reserve/';
 
-  if (!formUrl) {
-    console.error('環境変数 RIZE_FORM_URL が未設定です。');
+  // Secretsから取得する個人情報・設定値
+  const clinicName = process.env.CLINIC_NAME || '京都河原町院';
+  const patientId  = process.env.PATIENT_ID;
+  const userName   = process.env.USER_NAME;
+  const userKana   = process.env.USER_KANA;
+  const userTel    = process.env.USER_TEL;
+  const userEmail  = process.env.USER_EMAIL;
+  // 麻酔設定: "none"（麻酔なし） または "cream"（麻酔クリーム・院外塗布・ヒゲ脱毛）
+  const anesthesiaMode = process.env.ANESTHESIA_MODE || 'none';
+
+  if (!patientId || !userName || !userKana || !userTel || !userEmail) {
+    console.error('必須の個人情報Secrets（PATIENT_ID, USER_NAME, USER_KANA, USER_TEL, USER_EMAIL）が不足しています。');
     process.exit(1);
   }
+
   if (candidates.length === 0) {
     console.log('候補日時が空のため終了します。');
     process.exit(0);
   }
 
-  // スクリーンショット保存ディレクトリ作成
+  // フォーム上は第一〜第三希望がすべて必須(validate[required])のため、
+  // 候補が3件未満の場合は最後の候補を補完して3枠埋める
+  const paddedCandidates = [...candidates];
+  while (paddedCandidates.length < 3) {
+    paddedCandidates.push(paddedCandidates[paddedCandidates.length - 1]);
+  }
+
   const ssDir = path.join(__dirname, 'screenshots');
   if (!fs.existsSync(ssDir)) fs.mkdirSync(ssDir, { recursive: true });
 
@@ -54,109 +87,117 @@ function formatDateVariants(dateStr) {
   const context = await browser.newContext({
     locale: 'ja-JP',
     timezoneId: 'Asia/Tokyo',
-    viewport: { width: 1280, height: 1024 }
+    viewport: { width: 1280, height: 1400 }
   });
   const page = await context.newPage();
 
   try {
-    console.log(`フォームへアクセス中: ${formUrl} (DRY_RUN=${isDryRun})`);
+    console.log(`アクセス開始: ${formUrl} (DRY_RUN=${isDryRun})`);
     await page.goto(formUrl, { waitUntil: 'networkidle', timeout: 30000 });
 
-    // =========================================================================
-    // 【重要】実際のメンズリゼ予約フォームのDOM構造（name属性・ラベル）に合わせて
-    // 以下のセレクタを調整してください。
-    // =========================================================================
+    // 1. ご希望の院を選択（option value="京都河原町院" を持つselectを自動特定）
+    const clinicSelect = page.locator(`.iinBox select:has(option[value="${clinicName}"])`).first();
+    await clinicSelect.selectOption({ value: clinicName });
+    // ページ側のJS（js/script.js）が hidden の #clinic_name 等を更新するのを少し待つ
+    await page.waitForTimeout(500);
 
-    // 1. 希望院の選択（例: 京都河原町院）
-    if (process.env.CLINIC_NAME) {
-      // select要素の場合の例（ラベルやname属性に合わせて変更）
-      const clinicSelect = page.locator('select[name*="clinic"], select[name*="shop"], select[name*="in"]').first();
-      if (await clinicSelect.count() > 0) {
-        await clinicSelect.selectOption({ label: new RegExp(process.env.CLINIC_NAME) });
-      }
-    }
+    // 2. カルテNo・氏名・ふりがな・電話番号・メールアドレス
+    await page.fill('input[name="carte"]', patientId);
+    await page.fill('input[name="name"]', userName);
+    await page.fill('input[name="name2"]', userKana);
+    await page.fill('input[name="tel"]', userTel);
+    await page.fill('input[name="email"]', userEmail);
 
-    // 2. 診察券番号・氏名・フリガナ・連絡先
-    const fillIfExists = async (selector, value) => {
-      if (!value) return;
-      const loc = page.locator(selector).first();
-      if (await loc.count() > 0) {
-        await loc.fill(value);
-      }
-    };
+    // 3. ご予約の内容：「コースの施術予約」を選択
+    await page.locator('#subsequent-treatments').check({ force: true });
+    await page.waitForTimeout(300);
 
-    await fillIfExists('input[name*="patient"], input[name*="karte"], input[name*="number"]', process.env.PATIENT_ID);
-    await fillIfExists('input[name*="name"]:not([name*="kana"])', process.env.USER_NAME);
-    await fillIfExists('input[name*="kana"]', process.env.USER_KANA);
-    await fillIfExists('input[type="email"], input[name*="mail"]', process.env.USER_EMAIL);
-    await fillIfExists('input[type="tel"], input[name*="tel"]', process.env.USER_TEL);
-
-    // 3. 希望部位・施術内容の選択（チェックボックスまたはセレクトボックス）
-    if (process.env.TREATMENT_MENU) {
-      const menuCheckbox = page.getByLabel(new RegExp(process.env.TREATMENT_MENU)).first();
-      if (await menuCheckbox.count() > 0) {
-        await menuCheckbox.check();
-      }
-    }
-
-    // 4. 第1〜第3希望日時の入力
-    for (let i = 0; i < Math.min(candidates.length, 3); i++) {
+    // 4. 第一希望〜第三希望の日付と時間帯を入力
+    for (let i = 0; i < 3; i++) {
       const rank = i + 1; // 1, 2, 3
-      const c = candidates[i];
-      const dVar = formatDateVariants(c.date);
-      console.log(`第${rank}希望を入力: ${c.date} ${c.startTime}〜${c.endTime}`);
+      const c = paddedCandidates[i];
+      const formattedDate = formatDateForRize(c.date);
+      const timeSlot = mapTimeSlot(c.startTime);
 
-      // ※実際のフォームに合わせて date_1 / time_1 などのセレクタを調整してください
-      const dateInput = page.locator(`input[name*="date_${rank}"], input[name*="date${rank}"], select[name*="date_${rank}"]`).first();
-      if (await dateInput.count() > 0) {
-        const tagName = await dateInput.evaluate(el => el.tagName.toLowerCase());
-        if (tagName === 'select') {
-          await dateInput.selectOption({ label: new RegExp(dVar.jp) });
-        } else {
-          await dateInput.fill(dVar.iso);
-        }
-      }
+      console.log(`第${rank}希望セット: ${formattedDate} / ${timeSlot} (元データ: ${c.startTime})`);
 
-      const timeSelect = page.locator(`select[name*="time_${rank}"], select[name*="time${rank}"], input[name*="time_${rank}"]`).first();
-      if (await timeSelect.count() > 0) {
-        const tagName = await timeSelect.evaluate(el => el.tagName.toLowerCase());
-        if (tagName === 'select') {
-          await timeSelect.selectOption({ label: new RegExp(c.startTime) });
-        } else {
-          await timeSelect.fill(c.startTime);
+      // readonly属性を外してDatepickerと同じ形式で値をセットし、changeイベントを発火
+      const dateSelector = `#form${rank}`;
+      await page.evaluate(({ sel, val }) => {
+        const el = document.querySelector(sel);
+        if (el) {
+          el.removeAttribute('readonly');
+          el.value = val;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
         }
-      }
+      }, { sel: dateSelector, val: formattedDate });
+
+      // 時間帯セレクトボックス（oclock01, oclock02, oclock03）
+      const timeSelector = `select[name="oclock0${rank}"]`;
+      await page.selectOption(timeSelector, { value: timeSlot });
     }
 
-    // 入力完了時点のスクリーンショットを保存
+    // 5. ご希望のプラン：「ヒゲ脱毛（3部位）」をチェック
+    // ※アコーディオンが閉じていてもDOM上のcheckboxを直接checkできるよう force: true を指定
+    await page.locator('#parts_hige3').check({ force: true });
+    await page.waitForTimeout(300);
+
+    // 6. 麻酔の使用（レーザー脱毛）
+    if (anesthesiaMode === 'cream') {
+      await page.locator('#anesthesia-cream').check({ force: true });
+      await page.waitForTimeout(300);
+      await page.locator('#out-of-hospital-application').check({ force: true }); // 院外塗布
+      await page.locator('#parts_masui_face').check({ force: true });            // ヒゲ脱毛
+    } else {
+      await page.locator('#no-anesthesia').check({ force: true });
+    }
+
+    await page.waitForTimeout(500);
     await page.screenshot({ path: path.join(ssDir, '01_filled_form.png'), fullPage: true });
 
-    // 5. 確認画面へ進む
-    const confirmBtn = page.locator('button[type="submit"], input[type="submit"], button:has-text("確認")').first();
-    if (await confirmBtn.count() > 0) {
-      await confirmBtn.click();
-      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-      await page.screenshot({ path: path.join(ssDir, '02_confirm_page.png'), fullPage: true });
+    // 7. 「入力内容を確認する」ボタンをクリックして check.php へ遷移
+    console.log('確認画面（check.php）へ送信します...');
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'networkidle', timeout: 15000 }).catch(() => null),
+      page.locator('input.btn_submit[type="submit"]').click()
+    ]);
+
+    await page.screenshot({ path: path.join(ssDir, '02_confirm_page.png'), fullPage: true });
+
+    // 遷移できたか確認（jQuery validationEngine で止まっていないかチェック）
+    const currentUrl = page.url();
+    console.log(`現在のURL: ${currentUrl}`);
+    if (!currentUrl.includes('check.php')) {
+      throw new Error('入力確認画面（check.php）へ遷移できませんでした。入力バリデーションエラーの可能性があります（02_confirm_page.pngを確認してください）。');
     }
 
-    // 6. 最終送信（DRY_RUN時は送信しない）
+    // 8. 最終送信処理（DRY_RUN時はここで停止）
     if (isDryRun) {
-      console.log('DRY_RUNモードのため、最終送信をスキップしました。Artifactsのスクリーンショットを確認してください。');
-    } else {
-      const submitBtn = page.locator('button[type="submit"]:has-text("送信"), input[type="submit"][value*="送信"], button:has-text("予約する")').first();
-      if (await submitBtn.count() > 0) {
-        await submitBtn.click();
-        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-        await page.screenshot({ path: path.join(ssDir, '03_completed.png'), fullPage: true });
-        console.log('予約フォームの送信が完了しました！');
-      } else {
-        throw new Error('確認画面の最終送信ボタンが見つかりませんでした。');
-      }
+      console.log('DRY_RUN=true のため、確認画面のスクリーンショット保存で停止しました。');
+      return;
     }
+
+    // check.php 上の最終送信ボタンをクリック
+    const finalSubmitBtn = page.locator('input[type="submit"], button[type="submit"]').filter({ hasText: /送信|予約|完了/ }).first();
+    const fallbackSubmitBtn = page.locator('form input[type="submit"]').last();
+
+    const targetBtn = (await finalSubmitBtn.count() > 0) ? finalSubmitBtn : fallbackSubmitBtn;
+    if (await targetBtn.count() === 0) {
+      throw new Error('確認画面上の最終送信ボタンが見つかりませんでした。');
+    }
+
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'networkidle', timeout: 15000 }).catch(() => null),
+      targetBtn.click()
+    ]);
+
+    await page.screenshot({ path: path.join(ssDir, '03_completed.png'), fullPage: true });
+    console.log('予約フォームの最終送信が完了しました！');
+
   } catch (error) {
-    console.error('フォーム送信エラー:', error);
+    console.error('フォーム送信処理エラー:', error);
     await page.screenshot({ path: path.join(ssDir, 'error.png'), fullPage: true }).catch(() => {});
-    await notifyDiscord(`❌ **メンズリゼPlaywright送信エラー**\n\`\`\`\n${error.message}\n\`\`\`\nGitHub ActionsのArtifactsからスクリーンショットを確認してください。`);
+    await notifyDiscord(`❌ **メンズリゼ予約フォーム自動送信エラー**\n\`\`\`\n${error.message}\n\`\`\`\nGitHub ActionsのArtifactsからスクリーンショットを確認してください。`);
     process.exit(1);
   } finally {
     await browser.close();
