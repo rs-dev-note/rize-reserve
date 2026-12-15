@@ -1,0 +1,11 @@
+{
+  "name": "rize-auto-reserve",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "reserve": "node reserve.js"
+  },
+  "dependencies": {
+    "playwright": "^1.49.0"
+  }
+}
