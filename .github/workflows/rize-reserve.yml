@@ -3,13 +3,16 @@ name: Auto Submit Rize Reservation
 on:
   repository_dispatch:
     types: [submit-rize-form]
-  # 手動テスト実行用（GitHub画面の「Run workflow」からDRY_RUNテスト可能）
   workflow_dispatch:
     inputs:
       test_candidates_json:
-        description: 'テスト用候補JSON（例: [{"date":"2026-12-25","startTime":"18:00","endTime":"19:00"}]）'
+        description: 'テスト用候補JSON'
         required: true
         default: '[{"date":"2026-12-25","startTime":"18:00","endTime":"19:00"}]'
+      test_courses_json:
+        description: 'テスト用コース配列JSON（例: ["ヒゲ脱毛（全部位）","鼻毛"] / ["全身"] / ["デリケートゾーン"]）'
+        required: true
+        default: '["ヒゲ脱毛（全部位）","鼻毛"]'
 
 jobs:
   submit-form:
@@ -34,6 +37,8 @@ jobs:
       - name: Run Playwright Reservation Script
         env:
           CANDIDATES_JSON: ${{ github.event_name == 'repository_dispatch' && toJson(github.event.client_payload.candidates) || github.event.inputs.test_candidates_json }}
+          COURSES_JSON: ${{ github.event_name == 'repository_dispatch' && toJson(github.event.client_payload.courses) || github.event.inputs.test_courses_json }}
+          CALENDAR_NAME: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.calendar_name || 'テスト実行' }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
           RIZE_FORM_URL: ${{ secrets.RIZE_FORM_URL }}
           CLINIC_NAME: ${{ secrets.CLINIC_NAME }}
