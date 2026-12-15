@@ -69,16 +69,35 @@ function formatDateForRize(dateStr) {
   const context = await browser.newContext({
     locale: 'ja-JP',
     timezoneId: 'Asia/Tokyo',
-    viewport: { width: 1280, height: 1400 }
+    viewport: { width: 1280, height: 1400 },
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
   });
   const page = await context.newPage();
 
+  // タイムアウトの原因になる外部広告・解析タグをブロックして高速化
+  await page.route('**/*', (route) => {
+    const url = route.request().url();
+    if (
+      url.includes('ptengine.jp') ||
+      url.includes('i-mobile.co.jp') ||
+      url.includes('microad.jp') ||
+      url.includes('googletagmanager.com') ||
+      url.includes('doubleclick.net') ||
+      url.includes('google-analytics.com')
+    ) {
+      return route.abort();
+    }
+    return route.continue();
+  });
+
   try {
     console.log(`アクセス開始 [${calendarName}]: ${formUrl} (DRY_RUN=${isDryRun})`);
-    await page.goto(formUrl, { waitUntil: 'networkidle', timeout: 30000 });
-    await page.waitForTimeout(500);
+    await page.goto(formUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    // ページ内JS（js/script.js等）の初期化完了を待機
+    await page.waitForSelector('.iinBox select', { state: 'visible', timeout: 15000 });
+    await page.waitForTimeout(800);
 
-    // 1. ご希望の院を選択（ハッシュで未選択だった場合も確実にセレクトボックスから選択）
+    // 1. ご希望の院を選択
     const clinicSelect = page.locator(`.iinBox select:has(option[value="${clinicName}"])`).first();
     await clinicSelect.selectOption({ value: clinicName });
     await page.waitForTimeout(500);
@@ -118,7 +137,6 @@ function formatDateForRize(dateStr) {
     }
 
     // 5. ご希望のプラン（courses配列に含まれるすべてのチェックボックスを選択）
-    // 例: ["ヒゲ脱毛（全部位）", "鼻毛"] / ["全身"] / ["デリケートゾーン"]
     for (const courseValue of courses) {
       console.log(`プラン選択: ${courseValue}`);
       const checkbox = page.locator(`input[name="course[]"][value="${courseValue}"]`).first();
@@ -150,13 +168,15 @@ function formatDateForRize(dateStr) {
     // 7. 「入力内容を確認する」ボタンをクリックして check.php へ遷移
     console.log('確認画面（check.php）へ送信します...');
     await Promise.all([
-      page.waitForNavigation({ waitUntil: 'networkidle', timeout: 15000 }).catch(() => null),
+      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => null),
       page.locator('input.btn_submit[type="submit"]').click()
     ]);
+    await page.waitForTimeout(1000);
 
     await page.screenshot({ path: path.join(ssDir, '02_confirm_page.png'), fullPage: true });
 
     const currentUrl = page.url();
+    console.log(`遷移後URL: ${currentUrl}`);
     if (!currentUrl.includes('check.php')) {
       throw new Error('入力確認画面（check.php）へ遷移できませんでした（02_confirm_page.pngを確認してください）。');
     }
@@ -176,9 +196,10 @@ function formatDateForRize(dateStr) {
     }
 
     await Promise.all([
-      page.waitForNavigation({ waitUntil: 'networkidle', timeout: 15000 }).catch(() => null),
+      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => null),
       targetBtn.click()
     ]);
+    await page.waitForTimeout(1000);
 
     await page.screenshot({ path: path.join(ssDir, '03_completed.png'), fullPage: true });
     console.log(`[${calendarName}] 予約フォームの最終送信が完了しました！`);
