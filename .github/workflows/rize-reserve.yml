@@ -3,7 +3,7 @@ name: Auto Submit Rize Reservation
 on:
   repository_dispatch:
     types: [submit-rize-form]
-  # 手動テスト実行用（GitHub画面の「Run workflow」から単体テスト可能）
+  # 手動テスト実行用（GitHub画面の「Run workflow」からDRY_RUNテスト可能）
   workflow_dispatch:
     inputs:
       test_candidates_json:
@@ -36,13 +36,13 @@ jobs:
           CANDIDATES_JSON: ${{ github.event_name == 'repository_dispatch' && toJson(github.event.client_payload.candidates) || github.event.inputs.test_candidates_json }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
           RIZE_FORM_URL: ${{ secrets.RIZE_FORM_URL }}
+          CLINIC_NAME: ${{ secrets.CLINIC_NAME }}
           PATIENT_ID: ${{ secrets.PATIENT_ID }}
           USER_NAME: ${{ secrets.USER_NAME }}
           USER_KANA: ${{ secrets.USER_KANA }}
-          USER_EMAIL: ${{ secrets.USER_EMAIL }}
           USER_TEL: ${{ secrets.USER_TEL }}
-          CLINIC_NAME: ${{ secrets.CLINIC_NAME }}
-          TREATMENT_MENU: ${{ secrets.TREATMENT_MENU }}
+          USER_EMAIL: ${{ secrets.USER_EMAIL }}
+          ANESTHESIA_MODE: ${{ secrets.ANESTHESIA_MODE }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: node reserve.js
 
